@@ -87,12 +87,21 @@ class TemplateRepository
 
     public function findByName(string $name, int $authorId = 0): ?object
     {
-        $stmt = $this->pdo->prepare("
-            SELECT * FROM {$this->table}
-            WHERE template_name = ? AND author_id = ?
-            ORDER BY created_at DESC LIMIT 1
-        ");
-        $stmt->execute([$name, $authorId]);
+        if ($authorId > 0) {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE template_name = ? AND author_id = ?
+                ORDER BY created_at DESC LIMIT 1
+            ");
+            $stmt->execute([$name, $authorId]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE template_name = ?
+                ORDER BY created_at DESC LIMIT 1
+            ");
+            $stmt->execute([$name]);
+        }
         return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
     }
 
@@ -107,23 +116,39 @@ class TemplateRepository
 
     public function getAll(int $authorId = 0): array
     {
-        $stmt = $this->pdo->prepare("
-            SELECT * FROM {$this->table}
-            WHERE author_id = ?
-            ORDER BY created_at DESC
-        ");
-        $stmt->execute([$authorId]);
+        if ($authorId > 0) {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE author_id = ?
+                ORDER BY created_at DESC
+            ");
+            $stmt->execute([$authorId]);
+        } else {
+            $stmt = $this->pdo->query("
+                SELECT * FROM {$this->table}
+                ORDER BY created_at DESC
+            ");
+        }
         return $stmt->fetchAll(PDO::FETCH_OBJ);
     }
 
     public function getByStatus(string $status, int $authorId = 0): array
     {
-        $stmt = $this->pdo->prepare("
-            SELECT * FROM {$this->table}
-            WHERE author_id = ? AND status = ?
-            ORDER BY created_at DESC
-        ");
-        $stmt->execute([$authorId, $status]);
+        if ($authorId > 0) {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE status = ? AND author_id = ?
+                ORDER BY created_at DESC
+            ");
+            $stmt->execute([$status, $authorId]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE status = ?
+                ORDER BY created_at DESC
+            ");
+            $stmt->execute([$status]);
+        }
         return $stmt->fetchAll(PDO::FETCH_OBJ);
     }
 
