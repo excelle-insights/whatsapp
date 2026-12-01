@@ -169,14 +169,19 @@ class WhatsAppManager
         $this->auth->setDirectToken($token);
     }
 
-    public function getAuthUrl(string $state = 'state123'): string
+    public function getAuthUrl(string $state = ''): string
     {
         return $this->auth->getAuthUrl($state);
     }
 
-    public function authenticate(string $code): void
+    public function getEmbeddedSignupConfig(bool $coexistence = false): array
     {
-        $this->auth->exchangeAuthorizationCode($code);
+        return $this->auth->getEmbeddedSignupConfig($coexistence);
+    }
+
+    public function authenticate(string $code, bool $popup = false): void
+    {
+        $this->auth->exchangeAuthorizationCode($code, $popup);
     }
 
     public function getAccessToken(): string
@@ -324,6 +329,11 @@ class WhatsAppManager
         return $this->getBusinessProfileService()->link($wabaId, $phoneNumberId);
     }
 
+    public function completeEmbeddedSignup(array $input): object
+    {
+        return $this->getBusinessProfileService()->completeEmbeddedSignup($input);
+    }
+
     public function getBusinessProfile(int $profileId): ?object
     {
         return $this->getBusinessProfileService()->getProfile($profileId);
@@ -446,20 +456,48 @@ class WhatsAppManager
 
     public function processWebhook(array $payload): array
     {
-        // Handle template status updates
         $templateService = $this->getTemplateService();
+        $messageService = $this->getMessageService();
+        $results = [];
 
         foreach ($payload['entry'] ?? [] as $entry) {
             foreach ($entry['changes'] ?? [] as $change) {
+                $field = $change['field'] ?? '';
                 $value = $change['value'] ?? [];
-                if (isset($value['event']) && $value['event'] === 'MESSAGE_TEMPLATE_STATUS_UPDATE') {
-                    $templateService->handleStatusUpdate($payload);
+
+                try {
+                    if ($field === 'messages') {
+                        $msgs = $value['messages'] ?? [];
+                        foreach ($msgs as $msg) {
+                            $results[] = $messageService->handleIncomingMessageFromWebhook($entry, $value, $msg);
+                        }
+                        $statuses = $value['statuses'] ?? [];
+                        foreach ($statuses as $st) {
+                            $results[] = $messageService->handleStatusUpdatePublic($st);
+                        }
+                    } elseif ($field === 'message_template_status_update' || ($value['event'] ?? '') === 'MESSAGE_TEMPLATE_STATUS_UPDATE') {
+                        $templateService->handleStatusUpdate($payload);
+                        $results[] = (object)['type' => 'template_status_update', 'status' => 'processed'];
+                    } elseif ($field === 'account_update') {
+                        error_log('WhatsApp webhook account_update: ' . json_encode(['entry_id' => $entry['id'] ?? null, 'value' => $value]));
+                        $results[] = (object)['type' => 'account_update', 'entry_id' => $entry['id'] ?? null, 'value' => $value];
+                    } elseif (in_array($field, ['smb_message_echoes', 'history', 'smb_app_state_sync'], true)) {
+                        error_log('WhatsApp webhook ' . $field . ': ' . json_encode(['entry_id' => $entry['id'] ?? null]));
+                        $results[] = (object)['type' => $field, 'entry_id' => $entry['id'] ?? null];
+                    } else {
+                        if ($field !== '') {
+                            error_log('WhatsApp webhook unknown field: ' . $field);
+                        }
+                        $results[] = (object)['type' => 'unknown', 'field' => $field];
+                    }
+                } catch (\Throwable $e) {
+                    error_log('WhatsApp webhook change processing error: ' . $e->getMessage());
+                    $results[] = (object)['type' => 'error', 'field' => $field, 'error' => $e->getMessage()];
                 }
             }
         }
 
-        // Handle incoming messages
-        return $this->getMessageService()->processIncoming($payload);
+        return $results;
     }
 
     public function verifyWebhook(string $mode, string $token, string $challenge): string

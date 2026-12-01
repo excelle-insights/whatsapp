@@ -279,7 +279,7 @@ class MessageService
 
                 $messages = $value['messages'] ?? [];
                 foreach ($messages as $msg) {
-                    $result = $this->handleIncomingMessage($value, $msg);
+                    $result = $this->handleIncomingMessage($value, $msg, $entry);
                     $results[] = $result;
                 }
 
@@ -294,17 +294,29 @@ class MessageService
         return $results;
     }
 
-    private function handleIncomingMessage(array $value, array $msg): object
+    public function handleIncomingMessageFromWebhook(array $entry, array $value, array $msg): object
+    {
+        return $this->handleIncomingMessage($value, $msg, $entry);
+    }
+
+    public function handleStatusUpdatePublic(array $status): object
+    {
+        return $this->handleStatusUpdate($status);
+    }
+
+    private function handleIncomingMessage(array $value, array $msg, ?array $entry = null): object
     {
         $metadata = $value['metadata'] ?? [];
         $wabaId   = $metadata['phone_number_id'] ?? null;
+        // fallback: try entry.id as waba id if needed (brief suggests routing by entry.id when metadata missing)
+        if (!$wabaId && $entry && isset($entry['id'])) {
+            $wabaId = $entry['id'];
+        }
         $from     = $msg['from'] ?? '';
         $msgId    = $msg['id'] ?? '';
         $type     = $msg['type'] ?? 'unknown';
         $toNumber = $metadata['display_phone_number'] ?? '';
 
-        // Username-only (privacy mode) senders omit `from`; resolve the stable
-        // WhatsApp identifiers instead of losing the sender.
         $contact      = $value['contacts'][0] ?? [];
         $waId         = $contact['wa_id'] ?? '';
         $senderUserId = $msg['from_user_id'] ?? ($contact['user_id'] ?? '');
@@ -313,7 +325,9 @@ class MessageService
 
         $profile = null;
         if ($wabaId) {
+            // Try by phone_number_id first
             $profile = $this->profiles->findByPhoneNumberId($wabaId);
+            // If not found, maybe wabaId is actually waba id; we can't map directly, leave null
         }
 
         $body = null;

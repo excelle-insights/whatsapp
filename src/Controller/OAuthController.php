@@ -91,4 +91,48 @@ class OAuthController
             return "Authentication failed: " . $e->getMessage();
         }
     }
+
+    public function handleEmbeddedSignupCallback(): string
+    {
+        $code = $_POST['code'] ?? $_GET['code'] ?? null;
+        $wabaId = $_POST['waba_id'] ?? $_GET['waba_id'] ?? null;
+        $phoneNumberId = $_POST['phone_number_id'] ?? $_GET['phone_number_id'] ?? null;
+        $rawSession = $_POST['sessionInfo'] ?? $_POST['session'] ?? $_GET['sessionInfo'] ?? null;
+        $pin = $_POST['register_pin'] ?? $_GET['register_pin'] ?? null;
+
+        if (!$code) {
+            return json_encode(['status' => 'failed', 'errors' => ['missing_code']]);
+        }
+
+        try {
+            // Exchange code (popup flow typically omits redirect_uri)
+            $this->whatsapp->authenticate($code, true);
+
+            $input = [
+                'waba_id' => $wabaId,
+                'phone_number_id' => $phoneNumberId,
+                'raw_session' => $rawSession,
+            ];
+            if ($pin) {
+                $input['register_pin'] = $pin;
+            }
+
+            $result = $this->whatsapp->completeEmbeddedSignup($input);
+
+            if (($result->subscribed ?? false) !== true && ($result->status ?? '') !== 'success') {
+                return json_encode([
+                    'status' => 'failed',
+                    'errors' => $result->errors ?? ['unknown_error'],
+                    'details' => $result,
+                ], JSON_UNESCAPED_UNICODE);
+            }
+
+            return json_encode([
+                'status' => 'success',
+                'result' => $result,
+            ], JSON_UNESCAPED_UNICODE);
+        } catch (\Throwable $e) {
+            return json_encode(['status' => 'failed', 'errors' => [$e->getMessage()]], JSON_UNESCAPED_UNICODE);
+        }
+    }
 }

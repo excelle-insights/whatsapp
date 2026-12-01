@@ -25,6 +25,23 @@ class Authentication
         $this->directToken = $token;
     }
 
+    public function getEmbeddedSignupConfig(bool $coexistence = false): array
+    {
+        $extras = [
+            'setup' => new \stdClass(),
+            'sessionInfoVersion' => '3',
+            'version' => 'v4',
+        ];
+        if ($coexistence) {
+            $extras['featureType'] = 'whatsapp_business_app_onboarding';
+        }
+
+        return [
+            'config_id' => WhatsAppConfig::configId(),
+            'extras' => $extras,
+        ];
+    }
+
     public function getAuthUrl(string $state = ''): string
     {
         $clientId    = WhatsAppConfig::appId();
@@ -32,15 +49,20 @@ class Authentication
         $scope = 'business_management,whatsapp_business_messaging,whatsapp_business_management';
 
         if (empty($state)) {
+            // Backwards compatibility: generate a state if not provided.
             $state = bin2hex(random_bytes(16));
         }
 
-        return "https://www.facebook.com/{$this->apiVersion}/dialog/oauth"
-            . "?client_id={$clientId}"
-            . "&redirect_uri={$redirectUri}"
-            . "&response_type=code"
-            . "&scope=" . urlencode($scope)
-            . "&state={$state}";
+        $params = [
+            'client_id' => $clientId,
+            'redirect_uri' => $redirectUri,
+            'response_type' => 'code',
+            'scope' => $scope,
+            'state' => $state,
+        ];
+
+        return "https://www.facebook.com/{$this->apiVersion}/dialog/oauth?"
+            . http_build_query($params);
     }
 
     public function getAccessToken(): string
@@ -89,7 +111,7 @@ class Authentication
         }
     }
 
-    public function exchangeAuthorizationCode(string $code): void
+    public function exchangeAuthorizationCode(string $code, bool $popup = false): void
     {
         $clientId    = WhatsAppConfig::appId();
         $clientSecret = WhatsAppConfig::appSecret();
@@ -97,12 +119,16 @@ class Authentication
 
         $url = "{$this->graphApi}/{$this->apiVersion}/oauth/access_token";
 
-        $postData = http_build_query([
+        $postFields = [
             'client_id'     => $clientId,
-            'redirect_uri'  => $redirectUri,
             'client_secret' => $clientSecret,
             'code'          => $code,
-        ]);
+        ];
+        if (!$popup) {
+            $postFields['redirect_uri'] = $redirectUri;
+        }
+
+        $postData = http_build_query($postFields);
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -127,7 +153,7 @@ class Authentication
             );
         }
 
-        // Exchange short-lived for long-lived
+        // Exchange short-lived for long-lived (kept for now; may be unnecessary for business tokens)
         $longLived = $this->exchangeLongLivedToken($shortLived['access_token']);
 
         $payload = [

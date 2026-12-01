@@ -47,6 +47,12 @@ final class WhatsAppConfig
         return self::env('WHATSAPP_REDIRECT_URI');
     }
 
+    public static function configId(): string
+    {
+        self::boot();
+        return self::env('WHATSAPP_CONFIG_ID');
+    }
+
     public static function tablePrefix(): string
     {
         self::boot();

@@ -36,6 +36,7 @@ WHATSAPP_API_VERSION=v22.0
 WHATSAPP_APP_ID=your_app_id
 WHATSAPP_APP_SECRET=your_app_secret
 WHATSAPP_REDIRECT_URI=https://your-app.com/auth-callback.php
+WHATSAPP_CONFIG_ID=your_embedded_signup_config_id
 WHATSAPP_TABLE_PREFIX=whatsapp
 WHATSAPP_WEBHOOK_VERIFY_TOKEN=your_verify_token
 WHATSAPP_MEDIA_PATH=uploads/whatsapp
