@@ -36,7 +36,7 @@ class BusinessProfileClient extends BaseClient
     {
         return $this->sendRequest(
             'GET',
-            "{$wabaId}/phone_numbers"
+            "{$wabaId}/phone_numbers?fields=id,display_phone_number,verified_name,status,platform_type,name_status,code_verification_status,is_on_biz_app"
         );
     }
 
@@ -44,7 +44,7 @@ class BusinessProfileClient extends BaseClient
     {
         return $this->sendRequest(
             'GET',
-            "{$phoneNumberId}"
+            "{$phoneNumberId}?fields=id,display_phone_number,verified_name,status,platform_type,name_status,code_verification_status,is_on_biz_app"
         );
     }
 
@@ -103,6 +103,53 @@ class BusinessProfileClient extends BaseClient
         return $this->sendRequest(
             'GET',
             "{$wabaId}"
+        );
+    }
+
+    public function subscribeApp(string $id, ?string $overrideUri = null, ?string $verifyToken = null): object
+    {
+        $payload = [
+            'messaging_product' => 'whatsapp',
+        ];
+        if ($overrideUri !== null) {
+            $payload['override_callback_uri'] = $overrideUri;
+        }
+        if ($verifyToken !== null) {
+            $payload['verify_token'] = $verifyToken;
+        }
+
+        return $this->sendRequest(
+            'POST',
+            "{$id}/subscribed_apps",
+            $payload
+        );
+    }
+
+    public function getSubscribedApps(string $id): object
+    {
+        return $this->sendRequest(
+            'GET',
+            "{$id}/subscribed_apps"
+        );
+    }
+
+    public function debugToken(string $token): object
+    {
+        $appId = \ExcelleInsights\WhatsApp\Config\WhatsAppConfig::appId();
+        $appSecret = \ExcelleInsights\WhatsApp\Config\WhatsAppConfig::appSecret();
+        $appToken = $appId . '|' . $appSecret;
+
+        return $this->sendRequest(
+            'GET',
+            "debug_token?input_token=" . urlencode($token) . "&access_token=" . urlencode($appToken)
+        );
+    }
+
+    public function getHealthStatus(string $wabaId): object
+    {
+        return $this->sendRequest(
+            'GET',
+            "{$wabaId}?fields=health_status"
         );
     }
 }
