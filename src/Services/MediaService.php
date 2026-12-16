@@ -13,6 +13,7 @@ class MediaService
     public function __construct(
         private BusinessProfileRepository $profiles,
         private MessageClient $client,
+        private ?SenderResolver $senders = null,
     ) {
         $this->storagePath = rtrim(
             $_ENV['WHATSAPP_MEDIA_PATH'] ?? 'uploads/whatsapp',
@@ -42,7 +43,24 @@ class MediaService
             throw new \RuntimeException('Business profile not found or no phone number configured');
         }
 
-        $info = $this->client->getMediaUrl($mediaId);
+        return $this->downloadForPhoneNumber((string) $profile->phone_number_id, $mediaId, $type, $caption);
+    }
+
+    /**
+     * Download media received on (or sent from) a given business number,
+     * using that number's WABA token.
+     *
+     * @return array{media_url: ?string, media_mime_type: ?string, media_file_size: ?int, wa_media_id: string}
+     */
+    public function downloadForPhoneNumber(
+        string $phoneNumberId,
+        string $mediaId,
+        string $type,
+        ?string $caption = null
+    ): array {
+        $client = $this->senders ? $this->senders->messageClient($phoneNumberId) : $this->client;
+
+        $info = $client->getMediaUrl($mediaId);
 
         $url      = $info->url ?? null;
         $mimeType = $info->mime_type ?? $this->guessMimeType($type);
@@ -52,7 +70,7 @@ class MediaService
             throw new \RuntimeException('Meta did not return a media download URL');
         }
 
-        $binary = $this->client->downloadMedia($url);
+        $binary = $client->downloadMedia($url);
 
         $path = $this->store($binary, $mimeType);
 

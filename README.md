@@ -40,6 +40,7 @@ WHATSAPP_CONFIG_ID=your_embedded_signup_config_id
 WHATSAPP_TABLE_PREFIX=whatsapp
 WHATSAPP_WEBHOOK_VERIFY_TOKEN=your_verify_token
 WHATSAPP_MEDIA_PATH=uploads/whatsapp
+WHATSAPP_ENCRYPTION_KEY=a_long_random_string
 
 # Database
 DB_DSN=mysql:host=127.0.0.1;dbname=myapp
@@ -136,6 +137,74 @@ $result = $whatsapp->downloadMedia(1, '4567890123456789', 'image', 'caption');
 
 Files are stored at `{WHATSAPP_MEDIA_PATH}/{YYYY}/{MM}/{DD}/{sha1}.{ext}`. Serve them through an authenticated proxy (see `examples/media-proxy.php`); block direct web access to the storage folder.
 
+## Embedded Signup and multiple numbers
+
+An install can connect any number of WhatsApp Business Accounts (WABAs) and
+phone numbers, and send and receive on all of them at once. There is no
+"active number": each conversation belongs to the business number the
+customer messaged (`business_phone_number_id`) and replies go out from that
+number, using that WABA's own token.
+
+### Completing Embedded Signup
+
+Pass the `code` from the signup popup, plus the ids the `WA_EMBEDDED_SIGNUP`
+session message reported:
+
+```php
+$result = $whatsapp->completeEmbeddedSignup([
+    'code'            => $code,
+    'waba_id'         => $wabaId,          // optional: read from the token if missing
+    'phone_number_id' => $phoneNumberId,   // optional: onboards every new number if missing
+    'business_id'     => $businessId,      // optional
+    'event'           => $event,           // FINISH, FINISH_ONLY_WABA or FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING
+]);
+// $result->status: success | partial | failed; $result->phone_numbers; $result->errors
+```
+
+This exchanges the code for the customer's business token (stored per WABA,
+never logged), subscribes the app to the WABA and confirms it, records every
+number on the WABA, then:
+
+- **New Cloud API numbers** are registered with a generated 6-digit PIN,
+  stored encrypted with `WHATSAPP_ENCRYPTION_KEY`. If the number already has a
+  two-step PIN, it is left as `pin_required`; call
+  `$whatsapp->registerPhoneNumber($phoneNumberId, $customersPin)`.
+- **WhatsApp Business app numbers (coexistence)** are not registered; the
+  contact and chat-history syncs are started instead (Meta only allows this
+  within 24 hours of onboarding). Retry with `requestCoexistenceSync()`.
+
+The first connected number becomes the default sender for brand-new
+conversations; change it with `setDefaultSender()`.
+
+Behind meta-router, use `EmbeddedSignupController::handleRouterCallback()` to
+verify and run the router's signed, server-to-server signup callback.
+
+### Sending from the right number
+
+```php
+$whatsapp->sendText($conversationId, $to, 'Hi');             // conversation's own number
+$whatsapp->sendText($conversationId, $to, 'Hi', $fromPnId);  // a specific number
+$client = $whatsapp->messageClientFor($phoneNumberId);       // raw client with that number's token
+$token  = $whatsapp->accessTokenForPhoneNumber($phoneNumberId);
+```
+
+Hosts with their own webhook loop should scope conversation lookups with
+`conversations()->findBySender($phone, $userId, $businessPhoneNumberId)` and
+call `claimBusinessNumber()` on threads created before multi-number support.
+`refreshPhoneNumbers()` imports numbers connected before this release.
+
+### Coexistence webhooks
+
+`processWebhook()` handles these automatically; hosts with their own loop call
+`processCoexistenceWebhook($field, $value, $wabaId)`:
+
+| Field | What happens |
+|---|---|
+| `smb_message_echoes` | Messages sent from the phone app are stored as outbound messages |
+| `history` | Past chats are imported without changing unread counts or sessions |
+| `smb_app_state_sync` | Phone-app contacts are upserted and returned for the host to match |
+| `account_update` | `PARTNER_REMOVED` and similar mark the WABA's numbers disconnected |
+
 ## Database Migrations
 
 Run the provided Phinx migrations to create the required tables:
@@ -153,7 +222,8 @@ Tables created (all prefixed by `WHATSAPP_TABLE_PREFIX`):
 | Table | Purpose |
 |-------|---------|
 | `{prefix}_business_profiles` | Linked Meta Business/WABA accounts |
-| `{prefix}_access_tokens` | Per-user OAuth tokens |
+| `{prefix}_access_tokens` | OAuth tokens: install-wide `default` plus one business token per WABA |
+| `{prefix}_phone_numbers` | Every connected business number: WABA, registration, coexistence sync state, encrypted PIN, default sender |
 | `{prefix}_templates` | Message templates |
 | `{prefix}_template_components` | Template body/header/footer/buttons |
 | `{prefix}_messages` | Inbound and outbound messages |

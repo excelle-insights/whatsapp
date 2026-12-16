@@ -152,7 +152,7 @@ class MessageClient extends BaseClient
 
     public function uploadMedia(string $phoneNumberId, string $filePath, string $mimeType): object
     {
-        $this->http->send(
+        $response = $this->http->send(
             'POST',
             "{$this->graphApi}/{$this->apiVersion}/{$phoneNumberId}/media",
             [
@@ -163,6 +163,13 @@ class MessageClient extends BaseClient
                 'file'              => curl_file_create($filePath, $mimeType),
             ]
         );
+
+        $decoded = json_decode((string) ($response['body'] ?? ''));
+        if (($response['status'] ?? 0) >= 400 || !is_object($decoded)) {
+            throw new \RuntimeException('Media upload failed (' . ($response['status'] ?? 0) . ')');
+        }
+
+        return $decoded;
     }
 
     public function getMediaUrl(string $mediaId): object

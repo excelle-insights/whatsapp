@@ -135,6 +135,18 @@ class ContactRepository
         $stmt->execute($params);
     }
 
+    public function updateName(int $id, string $name): void
+    {
+        $stmt = $this->pdo->prepare("UPDATE {$this->table} SET contact_name = ? WHERE id = ?");
+        $stmt->execute([$name, $id]);
+    }
+
+    public function linkLead(int $id, int $leadId): void
+    {
+        $stmt = $this->pdo->prepare("UPDATE {$this->table} SET lead_id = ? WHERE id = ?");
+        $stmt->execute([$leadId, $id]);
+    }
+
     public function findByLeadId(int $leadId): array
     {
         $stmt = $this->pdo->prepare("

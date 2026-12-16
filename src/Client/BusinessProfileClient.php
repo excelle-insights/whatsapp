@@ -145,6 +145,24 @@ class BusinessProfileClient extends BaseClient
         );
     }
 
+    /**
+     * Ask Meta to replay a coexistence number's WhatsApp Business app data:
+     * sync_type "smb_app_state_sync" (contacts) or "history" (past chats).
+     * Results arrive later as webhooks. Only allowed within 24 hours of
+     * onboarding.
+     */
+    public function requestSmbAppDataSync(string $phoneNumberId, string $syncType): object
+    {
+        return $this->sendRequest(
+            'POST',
+            "{$phoneNumberId}/smb_app_data",
+            [
+                'messaging_product' => 'whatsapp',
+                'sync_type'         => $syncType,
+            ]
+        );
+    }
+
     public function getHealthStatus(string $wabaId): object
     {
         return $this->sendRequest(
