@@ -522,6 +522,18 @@ class WhatsAppManager
         return $row;
     }
 
+    /**
+     * Disconnect one number: deregister it on Meta (Cloud API numbers only),
+     * unsubscribe the app and drop the token when it was the WABA's last
+     * connected number, and mark it disconnected. Chats are kept.
+     *
+     * @return object{phone_number: object, waba_unsubscribed: bool, errors: list<string>}
+     */
+    public function disconnectPhoneNumber(string $phoneNumberId): object
+    {
+        return $this->getEmbeddedSignupService()->disconnectNumber($phoneNumberId);
+    }
+
     /** Retry the coexistence contact and chat-history syncs for a number. */
     public function requestCoexistenceSync(string $phoneNumberId): object
     {
