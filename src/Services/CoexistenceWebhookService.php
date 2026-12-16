@@ -14,7 +14,8 @@ use ExcelleInsights\WhatsApp\Repositories\PhoneNumberRepository;
  * WhatsApp Business app) plus account_update:
  *
  *  - smb_message_echoes: messages the business sent from the phone app.
- *    Stored as outbound messages in that number's conversation.
+ *    Stored as outbound messages in that number's conversation; photos,
+ *    videos, voice notes and documents are downloaded like inbound media.
  *  - history: past chats replayed after onboarding. Stored in each
  *    customer's conversation without touching unread counts or sessions.
  *  - smb_app_state_sync: the phone app's contacts. Upserted into contacts;
@@ -37,6 +38,7 @@ class CoexistenceWebhookService
         private ContactRepository $contacts,
         private PhoneNumberRepository $phones,
         private BusinessProfileRepository $profiles,
+        private ?MediaService $media = null,
     ) {}
 
     public static function handles(string $field): bool
@@ -74,7 +76,7 @@ class CoexistenceWebhookService
                 $results[] = (object) ['type' => 'smb_message_echo', 'status' => 'ignored', 'reason' => 'no_recipient'];
                 continue;
             }
-            $results[] = $this->storeMessage('smb_message_echo', $phoneNumberId, $customer, null, $msg, 'outbound', 'sent');
+            $results[] = $this->storeMessage('smb_message_echo', $phoneNumberId, $customer, null, $msg, 'outbound', 'sent', true);
         }
         return $results;
     }
@@ -216,7 +218,8 @@ class CoexistenceWebhookService
         ?string $name,
         array $msg,
         string $direction,
-        string $deliveryStatus
+        string $deliveryStatus,
+        bool $downloadMedia = false
     ): object {
         $waMessageId = (string) ($msg['id'] ?? '');
         if ($waMessageId !== '' && $this->messages->findByWaMessageId($waMessageId)) {
@@ -250,6 +253,19 @@ class CoexistenceWebhookService
 
         [$body, $mediaType, $mediaId, $caption] = $this->content($msg);
 
+        // Echoes arrive as they are sent, while Meta still serves the file.
+        // History is not downloaded here: it can replay many old files in
+        // one burst; its media ids are kept for the host to fetch later.
+        $download = ['media_url' => null, 'media_mime_type' => null, 'media_file_size' => null];
+        $mediaError = null;
+        if ($downloadMedia && $mediaId && $this->media) {
+            try {
+                $download = $this->media->downloadForPhoneNumber($phoneNumberId, (string) $mediaId, (string) $mediaType, $caption);
+            } catch (\Throwable $e) {
+                $mediaError = $e->getMessage();
+            }
+        }
+
         $localId = $this->messages->create([
             'conversation_id'          => $conversationId,
             'direction'                => $direction,
@@ -258,6 +274,9 @@ class CoexistenceWebhookService
             'media_type'               => $mediaType,
             'caption'                  => $caption,
             'wa_media_id'              => $mediaId,
+            'media_url'                => $download['media_url'] ?? null,
+            'media_mime_type'          => $download['media_mime_type'] ?? null,
+            'media_file_size'          => $download['media_file_size'] ?? null,
             'wa_message_id'            => $waMessageId !== '' ? $waMessageId : null,
             'delivery_status'          => $deliveryStatus,
             'sent_at'                  => $sentAt,
@@ -275,6 +294,9 @@ class CoexistenceWebhookService
             'contact_phone'   => $customer,
             'phone_number_id' => $phoneNumberId,
             'body'            => $body,
+            'media_type'      => $mediaType,
+            'media_url'       => $download['media_url'] ?? null,
+            'media_error'     => $mediaError,
         ];
     }
 

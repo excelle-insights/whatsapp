@@ -8,6 +8,7 @@ use ExcelleInsights\WhatsApp\Facade\WhatsAppManager;
 use ExcelleInsights\WhatsApp\Repositories\TokenRepository;
 use ExcelleInsights\WhatsApp\Support\SecretBox;
 use ExcelleInsights\WhatsApp\Tests\Support\FakeHttpClient;
+use ExcelleInsights\WhatsApp\Tests\Support\FakeMediaService;
 use ExcelleInsights\WhatsApp\Tests\Support\FakeMetaTokenService;
 use ExcelleInsights\WhatsApp\Tests\Support\TestDatabase;
 use PDO;
@@ -251,6 +252,66 @@ final class EmbeddedSignupAndMultiNumberTest extends TestCase
             'message_echoes' => [['to' => '254700123456', 'id' => 'wamid.echo1', 'type' => 'text', 'text' => ['body' => 'x']]],
         ]);
         $this->assertSame('duplicate', $again[0]->status);
+    }
+
+    public function testEchoedMediaIsDownloadedWithTheNumbersToken(): void
+    {
+        $this->seedTwoNumbers();
+        $media = new FakeMediaService(['MEDIA_GONE']);
+        $this->wa->setMediaService($media);
+
+        $results = $this->wa->processCoexistenceWebhook('smb_message_echoes', [
+            'metadata' => ['phone_number_id' => 'PN_B'],
+            'message_echoes' => [
+                ['to' => '254700123456', 'id' => 'wamid.vid', 'type' => 'video',
+                 'video' => ['id' => 'MEDIA_V', 'mime_type' => 'video/mp4', 'caption' => 'Site tour']],
+                ['to' => '254700123456', 'id' => 'wamid.gone', 'type' => 'image',
+                 'image' => ['id' => 'MEDIA_GONE', 'mime_type' => 'image/jpeg']],
+            ],
+        ]);
+
+        $this->assertSame([
+            ['phone_number_id' => 'PN_B', 'media_id' => 'MEDIA_V', 'type' => 'video'],
+            ['phone_number_id' => 'PN_B', 'media_id' => 'MEDIA_GONE', 'type' => 'image'],
+        ], $media->downloads);
+
+        $video = $this->wa->messages()->findByWaMessageId('wamid.vid');
+        $this->assertSame('video', $video->media_type);
+        $this->assertSame('2026/12/16/MEDIA_V.mp4', $video->media_url);
+        $this->assertSame('video/mp4', $video->media_mime_type);
+        $this->assertSame('Site tour', $video->caption);
+        $this->assertSame('2026/12/16/MEDIA_V.mp4', $results[0]->media_url);
+        $this->assertNull($results[0]->media_error);
+
+        // A failed download still stores the message, with the media id to retry.
+        $gone = $this->wa->messages()->findByWaMessageId('wamid.gone');
+        $this->assertNotNull($gone);
+        $this->assertNull($gone->media_url);
+        $this->assertSame('MEDIA_GONE', $gone->wa_media_id);
+        $this->assertStringContainsString('404', $results[1]->media_error);
+    }
+
+    public function testHistoryMediaIsNotDownloaded(): void
+    {
+        $this->seedTwoNumbers();
+        $media = new FakeMediaService();
+        $this->wa->setMediaService($media);
+
+        $this->wa->processCoexistenceWebhook('history', [
+            'metadata' => ['phone_number_id' => 'PN_B'],
+            'history' => [[
+                'metadata' => ['phase' => 0, 'chunk_order' => 1, 'progress' => 100],
+                'threads' => [[
+                    'id' => '254700123456',
+                    'messages' => [['from' => '254700123456', 'id' => 'wamid.hvid', 'timestamp' => '1765000000',
+                        'type' => 'video', 'video' => ['id' => 'MEDIA_OLD'], 'history_context' => ['status' => 'READ']]],
+                ]],
+            ]],
+        ]);
+
+        $this->assertSame([], $media->downloads);
+        $msg = $this->wa->messages()->findByWaMessageId('wamid.hvid');
+        $this->assertSame('MEDIA_OLD', $msg->wa_media_id);
     }
 
     public function testHistoryImportsBothDirectionsWithoutUnreadAndTracksProgress(): void

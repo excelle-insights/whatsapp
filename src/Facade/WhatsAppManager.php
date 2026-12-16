@@ -55,6 +55,7 @@ class WhatsAppManager
     private ?PhoneNumberRepository $phoneNumberRepo = null;
     private ?MetaTokenService $metaTokenService = null;
     private ?SecretBox $secretBox = null;
+    private ?MediaService $mediaService = null;
 
     public function __construct(
         ?HttpClientInterface $http = null,
@@ -423,6 +424,9 @@ class WhatsAppManager
 
     private function getMediaService(): MediaService
     {
+        if ($this->mediaService !== null) {
+            return $this->mediaService;
+        }
         $client = new MessageClient(
             $this->graphApi,
             $this->apiVersion,
@@ -453,6 +457,12 @@ class WhatsAppManager
         $this->metaTokenService = $service;
     }
 
+    /** For tests or custom storage: swap the media download service. */
+    public function setMediaService(MediaService $service): void
+    {
+        $this->mediaService = $service;
+    }
+
     /** For tests or custom key handling: swap the secret encryption box. */
     public function setSecretBox(SecretBox $box): void
     {
@@ -479,7 +489,8 @@ class WhatsAppManager
             $this->getMessageRepo(),
             $this->getContactRepo(),
             $this->phoneNumbers(),
-            $this->getProfileRepo()
+            $this->getProfileRepo(),
+            $this->getMediaService()
         );
     }
 

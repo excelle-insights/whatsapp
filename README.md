@@ -208,8 +208,8 @@ call `claimBusinessNumber()` on threads created before multi-number support.
 
 | Field | What happens |
 |---|---|
-| `smb_message_echoes` | Messages sent from the phone app are stored as outbound messages |
-| `history` | Past chats are imported without changing unread counts or sessions |
+| `smb_message_echoes` | Messages sent from the phone app are stored as outbound messages; their photos, videos, voice notes and documents are downloaded to `WHATSAPP_MEDIA_PATH` (a failed download keeps `wa_media_id` and reports `media_error`) |
+| `history` | Past chats are imported without changing unread counts or sessions; media is not downloaded, `wa_media_id` is kept |
 | `smb_app_state_sync` | Phone-app contacts are upserted and returned for the host to match |
 | `account_update` | `PARTNER_REMOVED` and similar mark the WABA's numbers disconnected |
 
