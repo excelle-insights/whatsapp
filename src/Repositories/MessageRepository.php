@@ -16,21 +16,31 @@ class MessageRepository
 
     public function create(array $data): int
     {
+        // business_phone_number_id is only written when given, so installs
+        // that have not run the multi-number migration keep working.
+        $hasBusinessPhone = array_key_exists('business_phone_number_id', $data);
+        $extraColumn = $hasBusinessPhone ? ', business_phone_number_id' : '';
+        $extraValue = $hasBusinessPhone ? ', :business_phone_number_id' : '';
+
         $stmt = $this->pdo->prepare("
             INSERT INTO {$this->table} (
                 conversation_id, direction, message_body, message_type,
                 media_type, media_url, media_mime_type, media_file_size,
                 caption, wa_media_id, template_id, wa_message_id,
-                delivery_status, sent_at, author_id, created_at, updated_at
+                delivery_status, sent_at, author_id, created_at, updated_at{$extraColumn}
             ) VALUES (
                 :conversation_id, :direction, :message_body, :message_type,
                 :media_type, :media_url, :media_mime_type, :media_file_size,
                 :caption, :wa_media_id, :template_id, :wa_message_id,
-                :delivery_status, :sent_at, :author_id, NOW(), NOW()
+                :delivery_status, :sent_at, :author_id, NOW(), NOW(){$extraValue}
             )
         ");
 
-        $stmt->execute([
+        $params = $hasBusinessPhone
+            ? [':business_phone_number_id' => $data['business_phone_number_id']]
+            : [];
+
+        $stmt->execute($params + [
             ':conversation_id' => $data['conversation_id'] ?? 0,
             ':direction'       => $data['direction'],
             ':message_body'    => $data['message_body'] ?? null,

@@ -23,11 +23,17 @@ use ExcelleInsights\WhatsApp\Repositories\QueueRepository;
 use ExcelleInsights\WhatsApp\Repositories\SettingsRepository;
 use ExcelleInsights\WhatsApp\Repositories\CredentialsRepository;
 use ExcelleInsights\WhatsApp\Repositories\ContactRepository;
+use ExcelleInsights\WhatsApp\Repositories\PhoneNumberRepository;
 
 use ExcelleInsights\WhatsApp\Services\BusinessProfileService;
 use ExcelleInsights\WhatsApp\Services\TemplateService;
 use ExcelleInsights\WhatsApp\Services\MessageService;
 use ExcelleInsights\WhatsApp\Services\MediaService;
+use ExcelleInsights\WhatsApp\Services\SenderResolver;
+use ExcelleInsights\WhatsApp\Services\EmbeddedSignupService;
+use ExcelleInsights\WhatsApp\Services\CoexistenceWebhookService;
+use ExcelleInsights\WhatsApp\Auth\MetaTokenService;
+use ExcelleInsights\WhatsApp\Support\SecretBox;
 
 class WhatsAppManager
 {
@@ -46,6 +52,9 @@ class WhatsAppManager
     private ?SettingsRepository $settingsRepo = null;
     private ?CredentialsRepository $credentialsRepo = null;
     private ?ContactRepository $contactRepo = null;
+    private ?PhoneNumberRepository $phoneNumberRepo = null;
+    private ?MetaTokenService $metaTokenService = null;
+    private ?SecretBox $secretBox = null;
 
     public function __construct(
         ?HttpClientInterface $http = null,
@@ -138,6 +147,121 @@ class WhatsAppManager
     public function profiles(): BusinessProfileRepository
     {
         return $this->getProfileRepo();
+    }
+
+    /** Every connected business phone number. */
+    public function phoneNumbers(): PhoneNumberRepository
+    {
+        if (!$this->phoneNumberRepo) {
+            $this->phoneNumberRepo = new PhoneNumberRepository($this->pdo);
+        }
+        return $this->phoneNumberRepo;
+    }
+
+    // ---------------------------------------------------------------
+    // Multi-number sending
+    // ---------------------------------------------------------------
+
+    /** Resolves sending numbers and builds per-number API clients. */
+    public function senders(): SenderResolver
+    {
+        return new SenderResolver(
+            $this->auth,
+            $this->phoneNumbers(),
+            $this->getProfileRepo(),
+            $this->getConversationRepo(),
+            $this->http,
+            $this->graphApi,
+            $this->apiVersion
+        );
+    }
+
+    /** API client that sends from the given number with its WABA's token. */
+    public function messageClientFor(string $phoneNumberId): MessageClient
+    {
+        return $this->senders()->messageClient($phoneNumberId);
+    }
+
+    /** Access token to use for calls about the given business number. */
+    public function accessTokenForPhoneNumber(string $phoneNumberId): string
+    {
+        return $this->senders()->authForPhoneNumber($phoneNumberId)->getAccessToken();
+    }
+
+    /** Access token to use for calls about the given WABA (e.g. templates). */
+    public function accessTokenForWaba(string $wabaId): string
+    {
+        return $this->senders()->authForWaba($wabaId)->getAccessToken();
+    }
+
+    /** Number a conversation replies from (its own number, else the default). */
+    public function senderForConversation(?int $conversationId): ?string
+    {
+        return $this->senders()->senderForConversation($conversationId);
+    }
+
+    public function defaultSenderId(): ?string
+    {
+        return $this->senders()->defaultSenderId();
+    }
+
+    public function setDefaultSender(string $phoneNumberId): void
+    {
+        $this->phoneNumbers()->setDefaultSender($phoneNumberId);
+    }
+
+    /**
+     * Refresh the phone_numbers table from Meta for one WABA, or for every
+     * linked business profile. Used to bring numbers connected before
+     * multi-number support into the table.
+     *
+     * @return list<object>
+     */
+    public function refreshPhoneNumbers(?string $wabaId = null): array
+    {
+        $profiles = $wabaId !== null
+            ? array_filter([$this->getProfileRepo()->findByWabaId($wabaId)])
+            : $this->getProfileRepo()->getAll();
+
+        $rows = [];
+        foreach ($profiles as $profile) {
+            $client = $this->senders()->businessClientForWaba((string) $profile->waba_id);
+            try {
+                $phones = $client->getPhoneNumbers((string) $profile->waba_id)->data ?? [];
+            } catch (\Throwable $e) {
+                error_log('WhatsApp refreshPhoneNumbers failed for WABA ' . $profile->waba_id . ': ' . $e->getMessage());
+                continue;
+            }
+            foreach ($phones as $phone) {
+                $existing = $this->phoneNumbers()->find((string) $phone->id);
+                $data = [
+                    'waba_id'              => (string) $profile->waba_id,
+                    'profile_id'           => (int) $profile->id,
+                    'display_phone_number' => $phone->display_phone_number ?? null,
+                    'verified_name'        => $phone->verified_name ?? null,
+                    'meta_status'          => $phone->status ?? null,
+                    'platform_type'        => $phone->platform_type ?? null,
+                    'is_coexistence'       => !empty($phone->is_on_biz_app) ? 1 : 0,
+                ];
+                if (!$existing) {
+                    // Numbers that were already live before this table existed.
+                    $data['registration_status'] = !empty($phone->is_on_biz_app) ? 'not_required' : 'registered';
+                    $data['status'] = ($profile->status ?? 'active') === 'active' ? 'active' : (string) $profile->status;
+                }
+                $rows[] = $this->phoneNumbers()->upsert((string) $phone->id, $data);
+            }
+        }
+
+        if (!$this->phoneNumbers()->hasDefaultSender()) {
+            $legacy = $this->getProfileRepo()->getFirst();
+            $preferred = $legacy && $legacy->phone_number_id ? $this->phoneNumbers()->find((string) $legacy->phone_number_id) : null;
+            $first = $preferred ?: $this->phoneNumbers()->defaultSender();
+            if ($first) {
+                $this->phoneNumbers()->setDefaultSender((string) $first->phone_number_id);
+            }
+        }
+
+        return $rows;
     }
 
     public function dashboardStats(): array
@@ -297,7 +421,7 @@ class WhatsAppManager
         );
     }
 
-    private function getMessageService(): MessageService
+    private function getMediaService(): MediaService
     {
         $client = new MessageClient(
             $this->graphApi,
@@ -306,16 +430,56 @@ class WhatsAppManager
             $this->http
         );
 
-        $media = new MediaService(
+        return new MediaService(
             $this->getProfileRepo(),
-            $client
+            $client,
+            $this->senders()
         );
+    }
 
+    private function getMessageService(): MessageService
+    {
         return new MessageService(
             $this->getMessageRepo(),
             $this->getProfileRepo(),
-            $client,
-            $media
+            $this->senders(),
+            $this->getMediaService()
+        );
+    }
+
+    /** For tests: swap the unlogged token-exchange service. */
+    public function setMetaTokenService(MetaTokenService $service): void
+    {
+        $this->metaTokenService = $service;
+    }
+
+    /** For tests or custom key handling: swap the secret encryption box. */
+    public function setSecretBox(SecretBox $box): void
+    {
+        $this->secretBox = $box;
+    }
+
+    private function getEmbeddedSignupService(): EmbeddedSignupService
+    {
+        return new EmbeddedSignupService(
+            $this->metaTokenService ?? new MetaTokenService(),
+            $this->auth->tokens(),
+            $this->phoneNumbers(),
+            $this->getProfileRepo(),
+            $this->senders(),
+            $this->secretBox ?? new SecretBox(),
+            WhatsAppConfig::appId()
+        );
+    }
+
+    private function getCoexistenceWebhookService(): CoexistenceWebhookService
+    {
+        return new CoexistenceWebhookService(
+            $this->getConversationRepo(),
+            $this->getMessageRepo(),
+            $this->getContactRepo(),
+            $this->phoneNumbers(),
+            $this->getProfileRepo()
         );
     }
 
@@ -329,9 +493,53 @@ class WhatsAppManager
         return $this->getBusinessProfileService()->link($wabaId, $phoneNumberId);
     }
 
+    /**
+     * Finish Embedded Signup. With a `code` (the normal case) this runs the
+     * full onboarding: token exchange, per-WABA token storage, app
+     * subscription, number registration or coexistence sync. Input keys:
+     * code, waba_id, phone_number_id, business_id, event (the
+     * WA_EMBEDDED_SIGNUP session event, e.g. FINISH or
+     * FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING).
+     *
+     * Without a code it falls back to linking an already-authorised WABA.
+     */
     public function completeEmbeddedSignup(array $input): object
     {
+        if (!empty($input['code'])) {
+            return $this->getEmbeddedSignupService()->complete($input);
+        }
         return $this->getBusinessProfileService()->completeEmbeddedSignup($input);
+    }
+
+    /**
+     * Register (or re-register) a Cloud API number. Pass the business's own
+     * two-step PIN when an earlier attempt came back pin_required.
+     */
+    public function registerPhoneNumber(string $phoneNumberId, ?string $pin = null): object
+    {
+        $row = $this->getEmbeddedSignupService()->registerNumber($phoneNumberId, $pin);
+        unset($row->pin_encrypted);
+        return $row;
+    }
+
+    /** Retry the coexistence contact and chat-history syncs for a number. */
+    public function requestCoexistenceSync(string $phoneNumberId): object
+    {
+        $row = $this->getEmbeddedSignupService()->requestCoexistenceSync($phoneNumberId);
+        unset($row->pin_encrypted);
+        return $row;
+    }
+
+    /**
+     * Handle smb_message_echoes, history, smb_app_state_sync and
+     * account_update changes. Hosts that run their own webhook loop call
+     * this for those fields.
+     *
+     * @return list<object>
+     */
+    public function processCoexistenceWebhook(string $field, array $value, ?string $wabaId = null): array
+    {
+        return $this->getCoexistenceWebhookService()->handle($field, $value, $wabaId);
     }
 
     public function getBusinessProfile(int $profileId): ?object
@@ -392,14 +600,23 @@ class WhatsAppManager
     // Messages
     // ---------------------------------------------------------------
 
-    public function sendText(int $conversationId, string $to, string $text): object
+    /**
+     * Messages go out from the conversation's own number unless
+     * $fromPhoneNumberId names another; new threads use the default sender.
+     */
+    public function sendText(int $conversationId, string $to, string $text, ?string $fromPhoneNumberId = null): object
     {
-        return $this->getMessageService()->sendText($conversationId, $to, $text);
+        return $this->getMessageService()->sendText($conversationId, $to, $text, $fromPhoneNumberId);
     }
 
-    public function sendTemplate(int $conversationId, string $to, string $templateName, array $params = []): object
-    {
-        return $this->getMessageService()->sendTemplate($conversationId, $to, $templateName, $params);
+    public function sendTemplate(
+        int $conversationId,
+        string $to,
+        string $templateName,
+        array $params = [],
+        ?string $fromPhoneNumberId = null
+    ): object {
+        return $this->getMessageService()->sendTemplate($conversationId, $to, $templateName, $params, $fromPhoneNumberId);
     }
 
     public function sendMedia(
@@ -408,10 +625,11 @@ class WhatsAppManager
         string $type,
         string $mediaId,
         ?string $caption = null,
-        ?string $filename = null
+        ?string $filename = null,
+        ?string $fromPhoneNumberId = null
     ): object {
         return $this->getMessageService()->sendMedia(
-            $conversationId, $to, $type, $mediaId, $caption, $filename
+            $conversationId, $to, $type, $mediaId, $caption, $filename, $fromPhoneNumberId
         );
     }
 
@@ -421,33 +639,28 @@ class WhatsAppManager
         string $type,
         string $link,
         ?string $caption = null,
-        ?string $filename = null
+        ?string $filename = null,
+        ?string $fromPhoneNumberId = null
     ): object {
         return $this->getMessageService()->sendMediaByLink(
-            $conversationId, $to, $type, $link, $caption, $filename
+            $conversationId, $to, $type, $link, $caption, $filename, $fromPhoneNumberId
         );
     }
 
-    public function uploadMedia(int $profileId, string $filePath, string $mimeType): object
+    public function uploadMedia(int $profileId, string $filePath, string $mimeType, ?string $phoneNumberId = null): object
     {
-        return $this->getMessageService()->uploadMedia($profileId, $filePath, $mimeType);
+        return $this->getMessageService()->uploadMedia($profileId, $filePath, $mimeType, $phoneNumberId);
     }
 
     public function downloadMedia(int $profileId, string $mediaId, string $type, ?string $caption = null): array
     {
-        $client = new MessageClient(
-            $this->graphApi,
-            $this->apiVersion,
-            $this->auth,
-            $this->http
-        );
+        return $this->getMediaService()->downloadAndStore($profileId, $mediaId, $type, $caption);
+    }
 
-        $media = new MediaService(
-            $this->getProfileRepo(),
-            $client
-        );
-
-        return $media->downloadAndStore($profileId, $mediaId, $type, $caption);
+    /** Download media received on a given business number with its token. */
+    public function downloadMediaForPhoneNumber(string $phoneNumberId, string $mediaId, string $type, ?string $caption = null): array
+    {
+        return $this->getMediaService()->downloadForPhoneNumber($phoneNumberId, $mediaId, $type, $caption);
     }
 
     // ---------------------------------------------------------------
@@ -478,12 +691,11 @@ class WhatsAppManager
                     } elseif ($field === 'message_template_status_update' || ($value['event'] ?? '') === 'MESSAGE_TEMPLATE_STATUS_UPDATE') {
                         $templateService->handleStatusUpdate($payload);
                         $results[] = (object)['type' => 'template_status_update', 'status' => 'processed'];
-                    } elseif ($field === 'account_update') {
-                        error_log('WhatsApp webhook account_update: ' . json_encode(['entry_id' => $entry['id'] ?? null, 'value' => $value]));
-                        $results[] = (object)['type' => 'account_update', 'entry_id' => $entry['id'] ?? null, 'value' => $value];
-                    } elseif (in_array($field, ['smb_message_echoes', 'history', 'smb_app_state_sync'], true)) {
-                        error_log('WhatsApp webhook ' . $field . ': ' . json_encode(['entry_id' => $entry['id'] ?? null]));
-                        $results[] = (object)['type' => $field, 'entry_id' => $entry['id'] ?? null];
+                    } elseif (CoexistenceWebhookService::handles($field)) {
+                        array_push(
+                            $results,
+                            ...$this->processCoexistenceWebhook($field, $value, isset($entry['id']) ? (string) $entry['id'] : null)
+                        );
                     } else {
                         if ($field !== '') {
                             error_log('WhatsApp webhook unknown field: ' . $field);

@@ -37,6 +37,11 @@ class QueueRepository
             'created_at'        => $data['created_at'] ?? date('Y-m-d H:i:s'),
         ];
 
+        // Sending number for this item; NULL means "the default sender".
+        if (array_key_exists('business_phone_number_id', $data)) {
+            $values['business_phone_number_id'] = $data['business_phone_number_id'];
+        }
+
         $columns = array_keys($values);
         $placeholders = array_map(static fn($c) => ':' . $c, $columns);
         $params = [];

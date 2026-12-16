@@ -21,20 +21,18 @@ class ConversationRepository
         return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
     }
 
-    public function findByPhone(string $phone): ?object
+    /**
+     * @param string|null $businessPhoneNumberId When given, only threads on
+     *   that business number (or legacy threads with no number yet) match;
+     *   an exact match wins over a legacy one.
+     */
+    public function findByPhone(string $phone, ?string $businessPhoneNumberId = null): ?object
     {
         if ($phone === '') {
             return null;
         }
 
-        $stmt = $this->pdo->prepare("
-            SELECT * FROM {$this->table}
-            WHERE contact_phone = ?
-            ORDER BY last_message_at DESC, id DESC
-            LIMIT 1
-        ");
-        $stmt->execute([$phone]);
-        return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
+        return $this->findOneBy('contact_phone', $phone, $businessPhoneNumberId);
     }
 
     /**
@@ -42,19 +40,37 @@ class ConversationRepository
      * This is the only stable identifier Meta sends for username-only
      * (privacy-enabled) senders, whose phone number is withheld.
      */
-    public function findByUserId(string $userId): ?object
+    public function findByUserId(string $userId, ?string $businessPhoneNumberId = null): ?object
     {
         if ($userId === '') {
             return null;
         }
 
+        return $this->findOneBy('contact_user_id', $userId, $businessPhoneNumberId);
+    }
+
+    private function findOneBy(string $column, string $value, ?string $businessPhoneNumberId): ?object
+    {
+        if ($businessPhoneNumberId === null || $businessPhoneNumberId === '') {
+            $stmt = $this->pdo->prepare("
+                SELECT * FROM {$this->table}
+                WHERE {$column} = ?
+                ORDER BY last_message_at DESC, id DESC
+                LIMIT 1
+            ");
+            $stmt->execute([$value]);
+            return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
+        }
+
         $stmt = $this->pdo->prepare("
             SELECT * FROM {$this->table}
-            WHERE contact_user_id = ?
-            ORDER BY last_message_at DESC, id DESC
+            WHERE {$column} = ?
+              AND (business_phone_number_id = ? OR business_phone_number_id IS NULL)
+            ORDER BY CASE WHEN business_phone_number_id IS NULL THEN 1 ELSE 0 END,
+                     last_message_at DESC, id DESC
             LIMIT 1
         ");
-        $stmt->execute([$userId]);
+        $stmt->execute([$value, $businessPhoneNumberId]);
         return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
     }
 
@@ -63,20 +79,34 @@ class ConversationRepository
      * Matching on user_id links a username-only thread to the same person's
      * phone thread once a phone number is shared.
      */
-    public function findBySender(?string $phone, ?string $userId): ?object
+    public function findBySender(?string $phone, ?string $userId, ?string $businessPhoneNumberId = null): ?object
     {
         if ($userId !== null && $userId !== '') {
-            $byUser = $this->findByUserId($userId);
+            $byUser = $this->findByUserId($userId, $businessPhoneNumberId);
             if ($byUser) {
                 return $byUser;
             }
         }
 
         if ($phone !== null && $phone !== '') {
-            return $this->findByPhone($phone);
+            return $this->findByPhone($phone, $businessPhoneNumberId);
         }
 
         return null;
+    }
+
+    /**
+     * Attach a legacy thread (created before multi-number support) to the
+     * business number that just used it. No-op for threads already assigned.
+     */
+    public function claimBusinessNumber(int $id, string $businessPhoneNumberId): void
+    {
+        $stmt = $this->pdo->prepare("
+            UPDATE {$this->table}
+            SET business_phone_number_id = ?
+            WHERE id = ? AND business_phone_number_id IS NULL
+        ");
+        $stmt->execute([$businessPhoneNumberId, $id]);
     }
 
     /**
@@ -144,6 +174,12 @@ class ConversationRepository
             'unread_count'       => $data['unread_count'] ?? 0,
             'created_at'         => $data['created_at'] ?? date('Y-m-d H:i:s'),
         ];
+
+        // Only written when given, so installs without the multi-number
+        // migration keep working.
+        if (array_key_exists('business_phone_number_id', $data)) {
+            $values['business_phone_number_id'] = $data['business_phone_number_id'];
+        }
 
         $columns = array_keys($values);
         $placeholders = array_map(static fn($c) => ':' . $c, $columns);

@@ -25,6 +25,37 @@ class Authentication
         $this->directToken = $token;
     }
 
+    /**
+     * Authentication scoped to one WABA: uses that WABA's business token when
+     * one is stored, otherwise falls back to this instance (the install-wide
+     * "default" token or WHATSAPP_ACCESS_TOKEN).
+     */
+    public function forWaba(?string $wabaId): self
+    {
+        if ($wabaId === null || $wabaId === '') {
+            return $this;
+        }
+
+        $record = $this->tokens->getForWaba($wabaId);
+        if (!$record) {
+            return $this;
+        }
+
+        $token = json_decode((string) $record->access_token, true);
+        if (empty($token['access_token'])) {
+            return $this;
+        }
+
+        $scoped = clone $this;
+        $scoped->directToken = $token['access_token'];
+        return $scoped;
+    }
+
+    public function tokens(): TokenRepository
+    {
+        return $this->tokens;
+    }
+
     public function getEmbeddedSignupConfig(bool $coexistence = false): array
     {
         $extras = [
@@ -78,6 +109,11 @@ class Authentication
         }
 
         $token = json_decode($record->access_token, true);
+
+        // Business tokens from Embedded Signup can be non-expiring.
+        if (empty($record->expires_at)) {
+            return $token['access_token'];
+        }
 
         $expiresAt = strtotime($record->expires_at);
         $currentTime = time();
