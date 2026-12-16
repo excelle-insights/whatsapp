@@ -356,6 +356,78 @@ final class EmbeddedSignupAndMultiNumberTest extends TestCase
         (new SecretBox('another-key'))->decrypt($sealed);
     }
 
+    public function testDisconnectLastNumberDeregistersUnsubscribesAndKeepsChats(): void
+    {
+        $this->seedTwoNumbers();
+        $conv = $this->wa->conversations()->create(['contact_phone' => '254700123456', 'business_phone_number_id' => 'PN_A']);
+        $this->http
+            ->on('POST', '/PN_A/deregister', ['success' => true])
+            ->on('DELETE', '/WABA_A/subscribed_apps', ['success' => true]);
+
+        $result = $this->wa->disconnectPhoneNumber('PN_A');
+
+        $this->assertSame([], $result->errors);
+        $this->assertTrue($result->waba_unsubscribed);
+        $this->assertCount(1, $this->http->requestsTo('POST', '/PN_A/deregister'));
+        $this->assertSame('TOKEN-A', $this->http->requestsTo('DELETE', '/WABA_A/subscribed_apps')[0]['token']);
+
+        $row = $this->wa->phoneNumbers()->find('PN_A');
+        $this->assertSame('disconnected', $row->status);
+        $this->assertSame('deregistered', $row->registration_status);
+        $this->assertSame(0, (int) $row->is_default_sender);
+        $this->assertObjectNotHasProperty('pin_encrypted', $result->phone_number);
+
+        $this->assertNull((new TokenRepository($this->pdo))->getForWaba('WABA_A'));
+        $this->assertNotNull((new TokenRepository($this->pdo))->getForWaba('WABA_B'));
+        $this->assertSame('PN_B', $this->wa->defaultSenderId(), 'default moves to a connected number');
+        $this->assertNotNull($this->wa->conversations()->findById((int) $conv), 'chats are kept');
+    }
+
+    public function testDisconnectKeepsWabaWhenAnotherNumberIsConnected(): void
+    {
+        $this->seedTwoNumbers();
+        $this->wa->phoneNumbers()->upsert('PN_A2', ['waba_id' => 'WABA_A', 'registration_status' => 'registered']);
+        $this->http->on('POST', '/PN_A/deregister', ['success' => true]);
+
+        $result = $this->wa->disconnectPhoneNumber('PN_A');
+
+        $this->assertFalse($result->waba_unsubscribed);
+        $this->assertCount(0, $this->http->requestsTo('DELETE', '/subscribed_apps'));
+        $this->assertNotNull((new TokenRepository($this->pdo))->getForWaba('WABA_A'));
+    }
+
+    public function testDisconnectCoexistenceNumberSkipsDeregister(): void
+    {
+        $this->seedTwoNumbers();
+        $this->wa->phoneNumbers()->update('PN_B', ['is_coexistence' => 1, 'registration_status' => 'not_required']);
+        $this->http->on('DELETE', '/WABA_B/subscribed_apps', ['success' => true]);
+
+        $result = $this->wa->disconnectPhoneNumber('PN_B');
+
+        $this->assertSame([], $result->errors);
+        $this->assertCount(0, $this->http->requestsTo('POST', '/deregister'));
+        $row = $this->wa->phoneNumbers()->find('PN_B');
+        $this->assertSame('disconnected', $row->status);
+        $this->assertSame('not_required', $row->registration_status);
+    }
+
+    public function testDisconnectStillMarksNumberWhenMetaRejects(): void
+    {
+        $this->seedTwoNumbers();
+        $this->http
+            ->on('POST', '/PN_A/deregister', ['error' => ['message' => 'Invalid OAuth access token', 'code' => 190]], 401)
+            ->on('DELETE', '/WABA_A/subscribed_apps', ['error' => ['message' => 'Invalid OAuth access token', 'code' => 190]], 401);
+
+        $result = $this->wa->disconnectPhoneNumber('PN_A');
+
+        $this->assertCount(2, $result->errors);
+        $this->assertStringStartsWith('deregister_failed:', $result->errors[0]);
+        $this->assertStringStartsWith('unsubscribe_failed:', $result->errors[1]);
+        $row = $this->wa->phoneNumbers()->find('PN_A');
+        $this->assertSame('disconnected', $row->status);
+        $this->assertSame('registered', $row->registration_status, 'Meta still has it registered');
+    }
+
     private function seedTwoNumbers(): void
     {
         $tokens = new TokenRepository($this->pdo);

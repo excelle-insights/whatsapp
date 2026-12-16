@@ -176,6 +176,14 @@ number on the WABA, then:
 The first connected number becomes the default sender for brand-new
 conversations; change it with `setDefaultSender()`.
 
+To disconnect one number, call `$whatsapp->disconnectPhoneNumber($phoneNumberId)`.
+Cloud API numbers are deregistered on Meta; WhatsApp Business app numbers are
+not (the business finishes offboarding in the app). When it was the WABA's last
+connected number, the app is unsubscribed from the WABA and its token deleted.
+The number is marked `disconnected` even when a Meta call fails (returned in
+`errors`); conversations and messages are kept. Reconnect through Embedded
+Signup.
+
 Behind meta-router, use `EmbeddedSignupController::handleRouterCallback()` to
 verify and run the router's signed, server-to-server signup callback.
 

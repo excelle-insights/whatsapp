@@ -189,6 +189,79 @@ class EmbeddedSignupService
         return $this->phones->find($phoneNumberId);
     }
 
+    /**
+     * Disconnect one number from this install and from Meta.
+     *
+     *  - Cloud API numbers are deregistered, so they stop sending and
+     *    receiving. WhatsApp Business app (coexistence) numbers are not:
+     *    the business keeps using the app, and finishes offboarding there
+     *    (Settings > Account > Business Platform).
+     *  - When no other connected number is left on the WABA, the app is
+     *    unsubscribed from it, its token is deleted and the business
+     *    profile is marked disconnected.
+     *  - The number is marked disconnected and loses the default-sender
+     *    flag, even when a Meta call failed (for example because the
+     *    business already removed the app); those failures are returned
+     *    in `errors`. Conversations and messages are never touched.
+     *
+     * @return object{phone_number: object, waba_unsubscribed: bool, errors: list<string>}
+     */
+    public function disconnectNumber(string $phoneNumberId): object
+    {
+        $row = $this->phones->find($phoneNumberId);
+        if (!$row) {
+            throw new \InvalidArgumentException("Unknown phone number {$phoneNumberId}");
+        }
+
+        $wabaId = (string) $row->waba_id;
+        $client = $this->senders->businessClientForWaba($wabaId);
+        $errors = [];
+        $update = ['status' => 'disconnected', 'is_default_sender' => 0];
+
+        if (empty($row->is_coexistence)) {
+            try {
+                $client->deregisterPhoneNumber($phoneNumberId);
+                $update['registration_status'] = 'deregistered';
+                $update['registration_error'] = null;
+            } catch (\Throwable $e) {
+                $errors[] = 'deregister_failed:' . $e->getMessage();
+            }
+        }
+
+        $this->phones->update($phoneNumberId, $update);
+
+        $othersConnected = array_filter(
+            $wabaId !== '' ? $this->phones->byWaba($wabaId) : [],
+            static fn($p) => (string) $p->phone_number_id !== $phoneNumberId && $p->status !== 'disconnected'
+        );
+
+        $unsubscribed = false;
+        if ($wabaId !== '' && !$othersConnected) {
+            try {
+                $client->unsubscribeApp($wabaId);
+                $unsubscribed = true;
+            } catch (\Throwable $e) {
+                $errors[] = 'unsubscribe_failed:' . $e->getMessage();
+            }
+            $this->tokens->deleteForWaba($wabaId);
+            $profile = $this->profiles->findByWabaId($wabaId);
+            if ($profile) {
+                $this->profiles->update((int) $profile->id, ['status' => 'disconnected']);
+            }
+        }
+
+        $this->ensureDefaultSender();
+
+        $phone = $this->phones->find($phoneNumberId);
+        unset($phone->pin_encrypted);
+
+        return (object) [
+            'phone_number'      => $phone,
+            'waba_unsubscribed' => $unsubscribed,
+            'errors'            => $errors,
+        ];
+    }
+
     private function connectWaba(string $wabaId, ?string $businessId, array &$errors): object
     {
         $client = $this->senders->businessClientForWaba($wabaId);

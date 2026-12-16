@@ -163,6 +163,21 @@ class BusinessProfileClient extends BaseClient
         );
     }
 
+    /**
+     * Take a Cloud API number off the platform. It stops sending and
+     * receiving until it is registered again.
+     */
+    public function deregisterPhoneNumber(string $phoneNumberId): object
+    {
+        return $this->sendRequest('POST', "{$phoneNumberId}/deregister");
+    }
+
+    /** Stop this app receiving webhooks for a WABA. */
+    public function unsubscribeApp(string $wabaId): object
+    {
+        return $this->sendRequest('DELETE', "{$wabaId}/subscribed_apps");
+    }
+
     public function getHealthStatus(string $wabaId): object
     {
         return $this->sendRequest(
