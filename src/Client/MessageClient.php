@@ -187,6 +187,10 @@ class MessageClient extends BaseClient
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            // Videos run to 16 MB.
+            CURLOPT_TIMEOUT        => 180,
             CURLOPT_HTTPHEADER     => [
                 'Authorization: Bearer ' . $accessToken,
             ],
@@ -194,9 +198,17 @@ class MessageClient extends BaseClient
 
         $response = curl_exec($ch);
         if ($response === false) {
-            throw new \RuntimeException(curl_error($ch));
+            $error = curl_error($ch);
+            curl_close($ch);
+            throw new \RuntimeException('Media download failed: ' . $error);
         }
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
+
+        // Never store an error page as if it were the file.
+        if ($status < 200 || $status >= 300 || $response === '') {
+            throw new \RuntimeException("Media download failed with HTTP {$status}");
+        }
 
         return $response;
     }
